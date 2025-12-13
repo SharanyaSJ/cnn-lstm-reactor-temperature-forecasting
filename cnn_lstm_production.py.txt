@@ -1,0 +1,417 @@
+cnn_lstm_production.py
+
+# -------------------------------
+#  CNN-LSTM REACTOR TEMPERATURE
+# -------------------------------
+
+# -------------------------------
+#  1. Import Libraries
+# -------------------------------
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from sklearn.preprocessing import MinMaxScaler
+from tensorflow.keras.models import Sequential
+from tensorflow.keras.layers import Conv1D, MaxPooling1D, LSTM, Dense, BatchNormalization, LeakyReLU
+
+# -------------------------------
+#  2. Load Dataset
+# -------------------------------
+file_path = "/Test_Signal_Data.csv"
+df = pd.read_csv(file_path)
+
+# -------------------------------
+#  3. Normalize Data
+# -------------------------------
+scaler = MinMaxScaler()
+scaled_data = scaler.fit_transform(df[['Tr', 'Tj', 'Fc', 'Tc']])
+
+# -------------------------------
+#  4. Time-Lag Function
+# -------------------------------
+def create_lagged_features(data, lag):
+    X, y = [], []
+    for i in range(lag, len(data)):
+        X.append(data[i-lag:i, :])
+        y.append(data[i, 0])     # Tr = target
+    return np.array(X), np.array(y)
+
+time_lag = 30
+X, y = create_lagged_features(scaled_data, time_lag)
+
+# -------------------------------
+#  5. Train/Test Split
+# -------------------------------
+split = int(0.8 * len(X))
+X_train, X_test = X[:split], X[split:]
+y_train, y_test = y[:split], y[split:]
+
+# -------------------------------
+#  6. Build CNN-LSTM Model
+# -------------------------------
+model = Sequential([
+    Conv1D(filters=32, kernel_size=3, input_shape=(X_train.shape[1], X_train.shape[2])),
+    BatchNormalization(),
+    LeakyReLU(),
+    MaxPooling1D(pool_size=2),
+
+    Conv1D(filters=64, kernel_size=3),
+    BatchNormalization(),
+    LeakyReLU(),
+    MaxPooling1D(pool_size=2),
+
+    Conv1D(filters=64, kernel_size=3),
+    BatchNormalization(),
+    LeakyReLU(),
+    MaxPooling1D(pool_size=2),
+
+    LSTM(100, return_sequences=False),
+    Dense(512, activation='relu'),
+    Dense(1)
+])
+
+model.compile(optimizer='adam', loss='mse')
+
+# -------------------------------
+#  7. Train the Model
+# -------------------------------
+history = model.fit(X_train, y_train, epochs=20, batch_size=32,
+                    validation_data=(X_test, y_test), verbose=1)
+
+# -------------------------------
+#  8. Predict Reactor Temperature (Tr)
+# -------------------------------
+predicted_Tr = model.predict(X_test)
+
+# Convert back to original scale
+predicted_Tr_original = scaler.inverse_transform(
+    np.c_[predicted_Tr, np.zeros((len(predicted_Tr), 3))])[:, 0]
+
+actual_Tr_original = scaler.inverse_transform(
+    np.c_[y_test, np.zeros((len(y_test), 3))])[:, 0]
+
+# -------------------------------
+#  9. Extract Coolant Flow (Fc) for Plot
+# -------------------------------
+coolant_flow_Fc = scaler.inverse_transform(
+    np.c_[scaled_data[:, 2], np.zeros((len(scaled_data), 3))])[:, 0]
+
+# -------------------------------
+#  10. Plot 1 — Coolant Flow (Fc)
+# -------------------------------
+plt.figure(figsize=(10, 4))
+plt.plot(coolant_flow_Fc, color='blue')
+plt.xlabel('Sampling Instant')
+plt.ylabel('Coolant Flow Rate (Fc)')
+plt.title('Coolant Flow Rate (Fc) Over Time')
+plt.grid(True)
+
+plt.savefig("coolant_flow_fc.png")   #  SAVE IMAGE
+plt.show()
+
+
+# -------------------------------
+#  11. Plot 2 — Heat Constant = 12
+# -------------------------------
+heat_constant = np.full(len(df), 12)
+
+plt.figure(figsize=(10, 4))
+plt.plot(heat_constant, color='darkred')
+plt.xlabel('Sampling Instant')
+plt.ylabel('Heat Constant')
+plt.title('Heat Constant = 12 Over Time')
+plt.grid(True)
+
+plt.savefig("heat_constant.png")   #  SAVE IMAGE
+plt.show()
+
+
+# -------------------------------
+#  12. Plot 3 — Actual vs Predicted Tr (Testing)
+# -------------------------------
+plt.figure(figsize=(12, 5))
+plt.plot(actual_Tr_original, label='Actual Tr', color='green')
+plt.plot(predicted_Tr_original, label='Predicted Tr', color='orange')
+plt.xlabel('Sample')
+plt.ylabel('Temperature (Tr)')
+plt.title('Actual vs Predicted Reactor Temperature (Test Data)')
+plt.legend()
+plt.grid(True)
+
+plt.savefig("actual_vs_predicted_tr.png")   #  SAVE IMAGE
+plt.show()
+
+
+# ============================================
+# FINAL INDUSTRIAL CNN-LSTM PIPELINE (Stable)
+# Author: YOU (Production-ready)
+# ============================================
+
+import os, random
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+from sklearn.preprocessing import MinMaxScaler
+from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
+from sklearn.ensemble import RandomForestRegressor
+
+import tensorflow as tf
+from tensorflow.keras.models import Model
+from tensorflow.keras.layers import (Input, Conv1D, BatchNormalization, MaxPooling1D,
+                                     Dropout, LSTM, Dense, Add)
+from tensorflow.keras.callbacks import EarlyStopping, ReduceLROnPlateau, ModelCheckpoint
+from tensorflow.keras.optimizers import Adam
+
+
+# ------------------ USER SETTINGS ------------------
+FILE_PATH = "/content/Opeloop_HFc_TrTj(2).xlsx"
+TARGET_COL = "Reactor Temperature"
+FEATURE_COLS = ["Tj", "Fc", "Tc"]   # or [] if dataset only has Temp
+
+LOOKBACK = 60
+TEST_RATIO = 0.15
+VAL_RATIO = 0.15
+BATCH_SIZE = 32
+EPOCHS = 120
+
+MODEL_SAVE = "best_cnn_lstm.keras"
+PRED_CSV = "test_predictions.csv"
+
+SEED = 42
+# ----------------------------------------------------
+
+
+# reproducibility
+os.environ['PYTHONHASHSEED'] = str(SEED)
+random.seed(SEED)
+np.random.seed(SEED)
+tf.random.set_seed(SEED)
+
+
+# ------------------ Load Data ------------------
+def load_data(path):
+    if path.lower().endswith(".xlsx"):
+        return pd.read_excel(path)
+    return pd.read_csv(path)
+
+
+# ------------------ Feature Engineering ------------------
+def create_features(df, target_col, extra_cols=None):
+    # if user provided extra sensor/process variables
+    if extra_cols:
+        valid = [c for c in extra_cols if c in df.columns]
+        if valid:
+            feat = df[[target_col] + valid].copy()
+            feat[target_col + "_diff1"] = feat[target_col].diff(1).fillna(0)
+            feat[target_col + "_roll7"] = feat[target_col].rolling(7, min_periods=1).mean()
+            return feat.dropna().reset_index(drop=True)
+
+    # fallback: create engineered features from only target
+    s = df[target_col].astype(float)
+    feat = pd.DataFrame({target_col: s})
+
+    for lag in range(1, 9):
+        feat[f"lag_{lag}"] = s.shift(lag)
+
+    feat["roll_mean_7"] = s.rolling(7, min_periods=1).mean()
+    feat["diff_1"] = s.diff(1).fillna(0)
+
+    return feat.dropna().reset_index(drop=True)
+
+
+# ------------------ Build Sequences ------------------
+def make_sequences(X, y, lookback):
+    Xs, ys = [], []
+    for i in range(lookback, len(X)):
+        Xs.append(X[i-lookback:i])
+        ys.append(y[i])
+    return np.array(Xs), np.array(ys)
+
+
+# ------------------ CNN-LSTM Model ------------------
+def build_model(lookback, n_features):
+    inp = Input(shape=(lookback, n_features))
+
+    x = Conv1D(64, 3, padding="same", activation="relu")(inp)
+    x = BatchNormalization()(x)
+    x = MaxPooling1D(2)(x)
+
+    x_res = Conv1D(128, 3, padding="same", activation="relu")(x)
+    x_res = BatchNormalization()(x_res)
+    x_res = MaxPooling1D(2)(x_res)
+
+    shortcut = Conv1D(128, 1, padding="same")(x)
+    shortcut = MaxPooling1D(2)(shortcut)
+
+    x = Add()([x_res, shortcut])
+    x = Dropout(0.12)(x)
+
+    x = Conv1D(192, 3, padding="same", activation="relu")(x)
+    x = BatchNormalization()(x)
+    x = MaxPooling1D(2)(x)
+    x = Dropout(0.12)(x)
+
+    x = LSTM(128)(x)
+    x = Dropout(0.15)(x)
+
+    x = Dense(64, activation="relu")(x)
+    x = Dropout(0.12)(x)
+
+    out = Dense(1)(x)
+
+    model = Model(inputs=inp, outputs=out)
+    model.compile(optimizer=Adam(1e-3), loss="mse", metrics=["mae"])
+
+    return model
+
+
+# ------------------ Metric Function (fixed) ------------------
+def report(true, pred, name):
+    true = np.array(true).flatten()
+    pred = np.array(pred).flatten()
+
+    rmse = np.sqrt(mean_squared_error(true, pred))
+    mae  = mean_absolute_error(true, pred)
+    r2   = r2_score(true, pred)
+
+    print(f"\n{name} METRICS")
+    print(f"RMSE : {rmse:.4f}")
+    print(f"MAE  : {mae:.4f}")
+    print(f"R²   : {r2:.4f}")
+
+    return rmse, mae, r2
+
+
+# ------------------ PIPELINE ------------------
+def run_pipeline():
+
+    df = load_data(FILE_PATH)
+    print("\nLoaded data shape:", df.shape)
+
+    feat = create_features(df, TARGET_COL, FEATURE_COLS)
+    print("Feature table shape:", feat.shape)
+
+    # train/val/test split
+    N = len(feat)
+    n_test = int(TEST_RATIO * N)
+    n_val  = int(VAL_RATIO * N)
+    n_train = N - n_test - n_val
+
+    train = feat.iloc[:n_train]
+    val   = feat.iloc[n_train:n_train+n_val]
+    test  = feat.iloc[n_train+n_val:]
+
+    feature_cols = [c for c in feat.columns if c != TARGET_COL]
+
+    scaler_X = MinMaxScaler().fit(train[feature_cols])
+    scaler_y = MinMaxScaler().fit(train[[TARGET_COL]])
+
+    X_train_f = scaler_X.transform(train[feature_cols])
+    X_val_f   = scaler_X.transform(val[feature_cols])
+    X_test_f  = scaler_X.transform(test[feature_cols])
+
+    y_train_f = scaler_y.transform(train[[TARGET_COL]]).flatten()
+    y_val_f   = scaler_y.transform(val[[TARGET_COL]]).flatten()
+    y_test_f  = scaler_y.transform(test[[TARGET_COL]]).flatten()
+
+    # Windowing (continuous)
+    X_all = np.vstack([X_train_f, X_val_f, X_test_f])
+    y_all = np.concatenate([y_train_f, y_val_f, y_test_f])
+
+    X_win, y_win = make_sequences(X_all, y_all, LOOKBACK)
+    print("Total windows created:", X_win.shape)
+
+    # correct split indices in windowed data
+    train_w = len(X_train_f) - LOOKBACK
+    val_w   = len(X_val_f)
+    test_w  = len(X_test_f)
+
+    X_train = X_win[:train_w]
+    y_train = y_win[:train_w]
+
+    X_val = X_win[train_w:train_w+val_w]
+    y_val = y_win[train_w:train_w+val_w]
+
+    X_test = X_win[train_w+val_w:]
+    y_test = y_win[train_w+val_w:]
+
+    print("Window splits -> train:", X_train.shape, "val:", X_val.shape, "test:", X_test.shape)
+
+    # ---------------- Random Forest Baseline ----------------
+    rf = RandomForestRegressor(n_estimators=200, random_state=SEED)
+    rf.fit(X_train_f, y_train_f)
+    rf_test_pred = scaler_y.inverse_transform(rf.predict(X_test_f).reshape(-1,1)).flatten()
+
+    # ---------------- CNN-LSTM Model ----------------
+    model = build_model(LOOKBACK, X_train.shape[2])
+    model.summary()
+
+    callbacks = [
+        EarlyStopping(patience=8, restore_best_weights=True, verbose=1),
+        ReduceLROnPlateau(factor=0.5, patience=4, min_lr=1e-6, verbose=1),
+        ModelCheckpoint(MODEL_SAVE, save_best_only=True, verbose=1)
+    ]
+
+    history = model.fit(
+        X_train, y_train,
+        validation_data=(X_val, y_val),
+        epochs=EPOCHS,
+        batch_size=BATCH_SIZE,
+        verbose=2,
+        callbacks=callbacks
+    )
+
+    # load best weights
+    if os.path.exists(MODEL_SAVE):
+        model.load_weights(MODEL_SAVE)
+
+    # predictions
+    train_pred = model.predict(X_train).flatten()
+    test_pred  = model.predict(X_test).flatten()
+
+    # invert scale
+    train_true = scaler_y.inverse_transform(y_train.reshape(-1,1)).flatten()
+    test_true  = scaler_y.inverse_transform(y_test.reshape(-1,1)).flatten()
+
+    train_pred = scaler_y.inverse_transform(train_pred.reshape(-1,1)).flatten()
+    test_pred  = scaler_y.inverse_transform(test_pred.reshape(-1,1)).flatten()
+
+    # ---------------- Metrics ----------------
+    print("\n=== METRICS ===")
+    report(train_true, train_pred, "TRAIN (CNN-LSTM)")
+    report(test_true, test_pred, "TEST  (CNN-LSTM)")
+    report(test_true, rf_test_pred, "TEST (Random Forest Baseline)")
+
+    # ---------------- Save predictions ----------------
+    pd.DataFrame({
+        "y_true": test_true,
+        "cnn_lstm_pred": test_pred,
+        "rf_baseline": rf_test_pred,
+        "residual": test_true - test_pred
+    }).to_csv(PRED_CSV, index=False)
+
+    print("\nSaved predictions to:", PRED_CSV)
+
+    # ---------------- Plots ----------------
+    plt.figure(figsize=(14,4))
+    plt.plot(train_true, label="Actual (Train)")
+    plt.plot(train_pred, '--', label="Predicted (Train)")
+    plt.legend(); plt.title("Train: Actual vs Predicted")
+    plt.grid(True); plt.show()
+
+    plt.figure(figsize=(14,4))
+    plt.plot(test_true, label="Actual (Test)")
+    plt.plot(test_pred, '--', label="Predicted (Test)")
+    plt.plot(rf_test_pred, ':', label="RF Baseline")
+    plt.legend(); plt.title("Test: Actual vs Predicted")
+    plt.grid(True); plt.show()
+
+    plt.figure(figsize=(8,4))
+    plt.hist(test_true - test_pred, bins=40)
+    plt.title("Residual Distribution (Test)")
+    plt.grid(True); plt.show()
+
+
+# ------------------ RUN ------------------
+run_pipeline()

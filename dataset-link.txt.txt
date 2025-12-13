@@ -1,0 +1,6 @@
+Dataset used for this project was obtained from pilot-scale batch reactor experiments conducted during a research internship at Manipal Institute of Technology.
+
+The dataset is not publicly shared due to confidentiality and size constraints.
+
+
+
